@@ -1,0 +1,5 @@
+*.o
+*.bin
+vector_tester
+lib
+.direnv

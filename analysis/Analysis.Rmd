@@ -1,0 +1,139 @@
+---
+title: "Performance analysis of the vectorized exponential"
+output: html_notebook
+---
+
+```{r setup, include=FALSE} 
+knitr::opts_chunk$set(warning = FALSE, message = FALSE) 
+```
+
+```{r}
+# Loading the requiring libraries
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(patchwork)
+library(glue)
+library(ggpmisc)
+```
+
+# Obtaining the test data
+
+Enter the Nix shell using `nix-shell` and run `make run-tests`.
+It will run the performance tests and create the required binary files.
+
+```{r}
+setwd(Sys.getenv("RSTUDIO_WD")) # NOTE: the change in working directory only applies to the current cell, but we only need it to load the perf files
+
+dict = c(
+  Lib = "Library",
+  BatchSize = "Vector Size",
+  count = "Number of occurences",
+  "factor(BatchSize)" = "Vector Size"
+)
+
+# Initial data
+libraries = c("coremath", "vectorized", "vlibm")
+sizes = c(256, 512, 1024, 2048, 4096, 8192, 16384)
+
+df <- data.frame()
+
+# The number of vectors tested
+N = 131072
+
+for (lib in libraries) {
+    for (size in sizes) {
+      df = rbind (df,
+                  data.frame(Cycles = readBin(glue("exp_{lib}-{size}.bin"), "integer", size = 8, n = N)) |>
+                    mutate(
+                      Lib = lib,
+                      BatchSize = size,
+                      BatchMean = Cycles / size,
+                    )
+                  )
+    }
+  }
+```
+
+# Average cycle count per vector size
+
+The cycle count should be roughly constant across the different vector sizes, as the impact of the measurement is negligible.
+
+```{r}
+df |> 
+  group_by(Lib, BatchSize) |>
+  summarise(MeanCycles = mean(BatchMean), Cycles_se = sd(BatchMean) / sqrt(n())) |> # Compute the global mean and the standard deviation
+  ggplot(aes(x = BatchSize, y = MeanCycles, ymin = MeanCycles - 2 * Cycles_se, ymax = MeanCycles + 2 * Cycles_se, colour = Lib)) +
+  geom_line() +
+  geom_point() +
+  geom_errorbar(width = 0.5) +
+  ylim(0, NA) +
+  scale_x_continuous(trans="log2", breaks = sizes) +
+  labs(x = "Vector Size", y = "Average cycle count", colour = "Library") +
+  theme_classic()
+```
+# Histogram
+
+```{r}
+means = df |> group_by(Lib) |> summarise(GlobalMean = round(mean(BatchMean), digits = 2))
+```
+
+```{r}
+max_count = 0
+for (lib in libraries) {
+  for (size in sizes) {
+    max_count = max(c(max_count, hist((df |> filter(Lib == lib, BatchSize == size))$BatchMean, breaks = seq(from = 0, to = round(max(df$BatchMean)), by = 1), plot = F)$counts))
+  }
+}
+```
+
+```{r}
+# CORE-MATH
+for (scale in c(50, 10, 1, 0.5)) {
+  print(df |>
+    filter(Lib == "coremath") |>
+    group_by(Lib, BatchSize) |>
+    ggplot(aes(BatchMean, fill = factor(BatchSize))) +
+    scale_y_continuous(transform="log10", limits=c(NA, max(scale * max_count, max_count)), oob = scales::oob_censor_any) +
+    xlim(0, scale * 100) +
+    geom_histogram(binwidth = max(1, scale), drop = T, position = "identity", alpha = 0.75) +
+    geom_vline(aes(xintercept = GlobalMean), data = means |> filter(Lib == "coremath"), color="black", linetype="dashed", linewidth=0.35) +
+    geom_label(aes(x = GlobalMean, label = GlobalMean), y = 0.1, data = means |> filter(Lib == "coremath"), fill="white") +
+    labs(x = "Average cycle count", y = "Number of vectors", fill = "Vector Size") +
+    theme_classic())
+}
+```
+
+```{r}
+# Lauter Libm
+for (scale in c(50, 10, 1, 0.5)) {
+  print(df |>
+    filter(Lib == "vlibm") |>
+    group_by(Lib, BatchSize) |>
+    ggplot(aes(BatchMean, fill = factor(BatchSize))) +
+    scale_y_continuous(transform="log10", limits=c(NA, max(scale * max_count, max_count)), oob = scales::oob_censor_any) +
+    xlim(0, scale * 100) +
+    geom_histogram(binwidth = max(1, scale), drop = T, position = "identity", alpha = 0.75) +
+    geom_vline(aes(xintercept = GlobalMean), data = means |> filter(Lib == "vlibm"), color="black", linetype="dashed", linewidth=0.35) +
+    geom_label(aes(x = GlobalMean, label = GlobalMean), y = 0.1, data = means |> filter(Lib == "vlibm"), fill="white") +
+    labs(x = "Average cycle count", y = "Number of vectors", fill = "Vector Size") +
+    theme_classic())
+}
+```
+
+```{r}
+# Our Implementation
+for (scale in c(50, 10, 1, 0.5)) {
+  print(df |>
+    filter(Lib == "vectorized") |>
+    group_by(Lib, BatchSize) |>
+    ggplot(aes(BatchMean, fill = factor(BatchSize))) +
+    scale_y_continuous(transform="log10", limits=c(NA, max(scale * max_count, max_count)), oob = scales::oob_censor_any) +
+    xlim(0, scale * 100) +
+    geom_histogram(binwidth = max(1, scale), drop = T, position = "identity", alpha = 0.75) +
+    geom_vline(aes(xintercept = GlobalMean), data = means |> filter(Lib == "vectorized"), color="black", linetype="dashed", linewidth=0.35) +
+    geom_label(aes(x = GlobalMean, label = GlobalMean), y = 0.1, data = means |> filter(Lib == "vectorized"), fill="white") +
+    labs(x = "Average cycle count", y = "Number of vectors", fill = "Vector Size") +
+    theme_classic())
+}
+```
